@@ -66,7 +66,8 @@ export default (app: Hono) => {
           MANIFEST: {
             signature: "Voltronite",
             distribution: "https://epicgames-download1.akamaized.net/",
-            path: "Builds/Fortnite/Content/CloudDir/q25EmP_XlhCdbRc1Kka6ZLaUwzSDuw.manifest", // replace *.manifest with a valid manifest (e.g: RxwT9fhXyJWzLl0WXky5X98eJx9XfQ.manifest)
+            // Fortnite 21.30 Android (CL-21088273) — real build manifest hash
+            path: "Builds/Fortnite/Content/CloudDir/uSY0dcxa1F3PGeD9PkOWJ7h1GeJCLg.manifest",
             additionalDistributions: [],
           },
         },
@@ -75,37 +76,62 @@ export default (app: Hono) => {
     },
   );
 
-  app.get("/Builds/Fortnite/Content/CloudDir/:file.manifest", async (c) => {
-    const filePath = "./public/clouddir/manifest.manifest";
-    const data = await fs.promises.readFile(filePath);
+  // CloudDir — Midnight redirects every epicgames.com host to this backend, so
+  // manifest/ini/chunk requests land here. Serve the committed local file when
+  // it exists, otherwise proxy the exact filename to Epic's CDNs (chunk files
+  // are never committed — the old dummy chunk file broke real build downloads).
+  const clouddirDir = path.join(__dirname, "../../public/clouddir");
+  const epicDistributions = [
+    "https://epicgames-download1.akamaized.net/",
+    "https://download.epicgames.com/",
+    "https://download2.epicgames.com/",
+    "https://download3.epicgames.com/",
+    "https://download4.epicgames.com/",
+    "https://fastly-download.epicgames.com/",
+  ];
 
-    return new Response(data, {
-      headers: {
-        "Content-Type": "application/octet-stream",
-      },
-    });
+  async function serveClouddirFile(filename: string): Promise<Response | null> {
+    const localPath = path.join(clouddirDir, filename);
+    if (fs.existsSync(localPath)) {
+      const data = await fs.promises.readFile(localPath);
+      return new Response(data, {
+        headers: { "Content-Type": "application/octet-stream" },
+      });
+    }
+    for (const base of epicDistributions) {
+      try {
+        const res = await axios.get(
+          `${base}Builds/Fortnite/Content/CloudDir/${filename}`,
+          { responseType: "arraybuffer", timeout: 120000 },
+        );
+        return new Response(Buffer.from(res.data), {
+          headers: { "Content-Type": "application/octet-stream" },
+        });
+      } catch (err: any) {
+        console.log(
+          `[clouddir] proxy miss on ${base}: ${filename} (${
+            err?.response?.status ?? err?.message ?? "error"
+          })`,
+        );
+      }
+    }
+    return null;
+  }
+
+  app.get("/Builds/Fortnite/Content/CloudDir/:clouddirFile", async (c) => {
+    const raw = c.req.param("clouddirFile") ?? "";
+    const name = raw.replace(/[^A-Za-z0-9_.-]/g, "");
+    const res = await serveClouddirFile(name);
+    if (!res) return c.text("CloudDir file not found", 404);
+    return res;
   });
 
-  app.get("/Builds/Fortnite/Content/CloudDir/manifest/:file.ini", async (c) => {
-    const filePath = "./public/clouddir/Full.ini";
-    const data = await fs.promises.readFile(filePath);
-
-    return new Response(data, {
-      headers: {
-        "Content-Type": "application/octet-stream",
-      },
-    });
-  });
-
-  app.get("/Builds/Fortnite/Content/CloudDir/:file.chunk", async (c) => {
-    const filePath = "./public/clouddir/manifest.chunk";
-    const data = await fs.promises.readFile(filePath);
-
-    return new Response(data, {
-      headers: {
-        "Content-Type": "application/octet-stream",
-      },
-    });
+  app.get("/Builds/Fortnite/Content/CloudDir/manifest/:clouddirFile", async (c) => {
+    const raw = c.req.param("clouddirFile") ?? "";
+    const name = raw.replace(/[^A-Za-z0-9_.-]/g, "");
+    const res = await serveClouddirFile(name);
+    if (!res) return c.text("CloudDir file not found", 404);
+    return res;
   });
 
   // ContentPages/MOTD stuff
